@@ -23,6 +23,15 @@ import { ApiCommandCache } from "./api-command-cache.js";
 import { ApiCommandService, ServiceError } from "./api-command-service.js";
 import { toAnalyzeArgs } from "./api-command-args.js";
 import type { CommandSummary } from "./api-command-types.js";
+import {
+  clampMaxBodyBytes,
+  clampMaxBodyChars,
+  clampMaxControls,
+  clampMaxOptionsPerSelect,
+  contentTypeOf,
+  prepareNetworkResource,
+  redactBodyText,
+} from "./network-capture.js";
 
 const MAX_ACTION_LOG_ENTRIES = 100;
 
@@ -442,6 +451,8 @@ const toolSurface = createToolSurface(dedupeTools([
             type: { type: "string", enum: ["image", "all"], description: "默认 all" },
             urlContains: { type: "string" },
             mimeType: { type: "string" },
+            captureResponseBody: { type: "boolean", description: "是否采集完整响应体原文（默认 false，与 api_discover 的同名参数互不影响）" },
+            maxBodyBytes: { type: "number", description: "单条响应体最大保留字节数（默认 2097152，范围 65536~5242880，越界自动收敛）" },
           },
           required: [],
         },
@@ -469,6 +480,12 @@ const toolSurface = createToolSurface(dedupeTools([
             type: { type: "string" },
             minStatus: { type: "number" },
             limit: { type: "number" },
+            requestId: { type: "string", description: "精确读取单条已采集样本（CDP requestId）" },
+            domain: { type: "string", description: "按主机名过滤（不含协议与端口）" },
+            includeSubdomains: { type: "boolean", description: "domain 过滤时是否包含同根域子域（默认 false）" },
+            includeBodies: { type: "boolean", description: "是否返回完整 postData / multipartFields / responseBody（默认 false）" },
+            redactSecrets: { type: "boolean", description: "是否自动脱敏凭据头与密码字段（默认 true）" },
+            maxBodyChars: { type: "number", description: "单条 postData / responseBody 最大字符数（默认 50000，范围 1000~500000）" },
           },
           required: [],
         },
@@ -671,6 +688,22 @@ const toolSurface = createToolSurface(dedupeTools([
             includeUnnamed: { type: "boolean" },
             clickableOnly: { type: "boolean" },
             maxCandidates: { type: "number" },
+          },
+          required: [],
+        },
+      },
+      {
+        name: "get_form_schema",
+        description: "导出当前页面的表单控件与下拉选项快照（纯只读，不触发点击或修改）。",
+        inputSchema: {
+          type: "object" as const,
+          properties: {
+            tabId: { type: "number" },
+            rootSelector: { type: "string", description: "限定扫描根容器的 CSS 选择器，空则扫描整页" },
+            includeHidden: { type: "boolean", description: "是否包含隐藏/折叠面板内的控件（默认 true）" },
+            includeOptions: { type: "boolean", description: "是否提取 select 的全部 option（默认 true）" },
+            maxControls: { type: "number", description: "最多返回的控件总数（默认 500，范围 1~2000）" },
+            maxOptionsPerSelect: { type: "number", description: "单个 select 最多返回的选项数（默认 300，范围 1~2000）" },
           },
           required: [],
         },
@@ -1343,9 +1376,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             type: args.type === "image" ? "image" : "all",
             urlContains: typeof args.urlContains === "string" ? args.urlContains : undefined,
             mimeType: typeof args.mimeType === "string" ? args.mimeType : undefined,
+            captureResponseBody: args.captureResponseBody === true,
+            maxBodyBytes: clampMaxBodyBytes(args.maxBodyBytes),
           },
         });
-        return { content: [{ type: "text", text: result.success ? `网络捕获已启动 (tabId: ${result.tabId})` : `启动失败: ${result.error}` }], isError: !result.success };
+        // 默认参数下输出与旧版逐字一致（AC-2）；仅在显式开启响应体采集时追加说明。
+        const captureSuffix = args.captureResponseBody === true
+          ? `, captureResponseBody=on, maxBodyBytes=${clampMaxBodyBytes(args.maxBodyBytes)}`
+          : "";
+        return { content: [{ type: "text", text: result.success ? `网络捕获已启动 (tabId: ${result.tabId}${captureSuffix})` : `启动失败: ${result.error}` }], isError: !result.success };
 
       case "stop_network_capture":
         result = await sendToExtension("stopNetworkCapture", { tabId: args.tabId });
@@ -1360,15 +1399,56 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             type: typeof args.type === "string" ? args.type : undefined,
             minStatus: typeof args.minStatus === "number" ? args.minStatus : undefined,
             limit: typeof args.limit === "number" ? args.limit : undefined,
+            requestId: typeof args.requestId === "string" ? args.requestId : undefined,
+            domain: typeof args.domain === "string" ? args.domain : undefined,
+            includeSubdomains: args.includeSubdomains === true,
+            includeBodies: args.includeBodies === true,
+            maxBodyChars: clampMaxBodyChars(args.maxBodyChars),
           },
         });
-        const netResources = result.resources?.map((r: any) =>
-          `[${r.status}] ${r.method || "?"} ${r.mimeType} ${r.type} id=${r.requestId}\n  ${r.url}${r.postData ? `\n  body: ${String(r.postData).slice(0, 500)}` : ""}`
-        ).join("\n") || "无";
+        const redact = args.redactSecrets !== false;
+        const maxBodyChars = clampMaxBodyChars(args.maxBodyChars);
+        const captured = Array.isArray(result.resources) ? result.resources : [];
+        if (args.includeBodies === true) {
+          // 完整报文形态：JSON 输出（与 inspect 同形态），脱敏与截断都在这里收口。
+          const payload = {
+            success: result.success !== false,
+            tabId: result.tabId,
+            active: result.active,
+            startedAt: result.startedAt,
+            count: result.count,
+            totalCaptured: result.totalCaptured,
+            resources: captured.map((resource: any) => prepareNetworkResource(resource, { redact, maxBodyChars })),
+          };
+          return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], isError: !result.success };
+        }
+        const netResources = captured.map((r: any) => {
+          const body = redact
+            ? redactBodyText(String(r.postData ?? ""), contentTypeOf(r.requestHeaders))
+            : String(r.postData ?? "");
+          return `[${r.status}] ${r.method || "?"} ${r.mimeType} ${r.type} id=${r.requestId}\n  ${r.url}${body ? `\n  body: ${body.slice(0, 500)}` : ""}`;
+        }).join("\n") || "无";
         return {
           content: [{ type: "text", text: `网络资源\n已捕获: ${result.totalCaptured}, 返回: ${result.count}, 活跃: ${result.active}\n开始时间: ${result.startedAt}\n\n${netResources}` }],
           isError: !result.success,
         };
+
+      case "get_form_schema":
+        result = await sendToExtension("getFormSchema", {
+          tabId: args.tabId,
+          options: {
+            rootSelector: typeof args.rootSelector === "string" ? args.rootSelector : undefined,
+            includeHidden: args.includeHidden !== false,
+            includeOptions: args.includeOptions !== false,
+            maxControls: clampMaxControls(args.maxControls),
+            maxOptionsPerSelect: clampMaxOptionsPerSelect(args.maxOptionsPerSelect),
+          },
+        });
+        {
+          // 回包只保留快照本体（去掉传输信封），错误以结构化字段返回，不抛裸异常。
+          const { type: _type, requestId: _requestId, success: _success, ...schema } = result ?? {};
+          return { content: [{ type: "text", text: JSON.stringify(schema, null, 2) }], isError: Boolean(result?.error) };
+        }
 
       case "replay_api_request":
         result = await sendToExtension("replayApiRequest", {

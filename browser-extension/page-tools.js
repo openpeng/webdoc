@@ -1143,6 +1143,164 @@
     return result;
   };
 
+  // ===== 表单快照（纯只读，不触发点击或修改）=====
+  const FORM_CONTROL_SELECTOR = 'input, select, textarea';
+  const clampFormNumber = (value, min, max, fallback) => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    return Math.max(min, Math.min(max, Math.floor(value)));
+  };
+  // 最短唯一 CSS：#id → tag.class → .class；取不到给空串。
+  const uniqueSelector = element => {
+    if (!element || element === document.body || element === document.documentElement) return '';
+    const candidates = [];
+    if (element.id) {
+      try { candidates.push(`#${CSS.escape(element.id)}`); } catch { /* 非法 id 跳过 */ }
+    }
+    const classes = Array.from(element.classList || [])
+      .filter(value => /^[a-zA-Z][a-zA-Z0-9_-]{0,80}$/.test(value))
+      .slice(0, 3);
+    if (classes.length) {
+      const tag = element.tagName.toLowerCase();
+      candidates.push(`${tag}.${classes.join('.')}`);
+      candidates.push(classes.map(value => `.${value}`).join(''));
+    }
+    for (const candidate of candidates) {
+      try {
+        if (document.querySelectorAll(candidate).length === 1) return candidate;
+      } catch { continue; }
+    }
+    return '';
+  };
+  // label 取值链：label[for] → aria-label → aria-labelledby → 最近前置文本 → placeholder
+  const labelOf = element => {
+    if (element.id) {
+      let forLabel = null;
+      try { forLabel = document.querySelector(`label[for="${CSS.escape(element.id)}"]`); } catch { forLabel = null; }
+      const text = normalise(forLabel?.textContent || '');
+      if (text) return text;
+    }
+    const ariaLabel = normalise(element.getAttribute('aria-label') || '');
+    if (ariaLabel) return ariaLabel;
+    const labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const text = normalise(labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
+      if (text) return text;
+    }
+    const previous = element.previousElementSibling;
+    if (previous) {
+      const text = normalise(previous.textContent || '');
+      if (text) return text;
+    }
+    const parentText = normalise(element.parentElement?.textContent || '');
+    if (parentText && parentText !== normalise(element.textContent || '')) return parentText.slice(0, 80);
+    return normalise(element.getAttribute('placeholder') || '');
+  };
+  // 分组：① fieldset > legend ② 最近前置标题 ③ 最近带 id/class 的块级容器
+  const groupOf = element => {
+    const fieldset = element.closest ? element.closest('fieldset') : null;
+    if (fieldset) {
+      const legend = fieldset.querySelector('legend');
+      return { title: normalise(legend?.textContent || ''), container: fieldset };
+    }
+    let node = element.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const headings = Array.from(node.querySelectorAll('h1, h2, h3, h4, [role="heading"]'));
+      const preceding = headings.filter(heading => {
+        try {
+          return (heading.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        } catch {
+          return false;
+        }
+      });
+      if (preceding.length) {
+        const heading = preceding[preceding.length - 1];
+        return { title: normalise(heading.textContent || ''), container: node };
+      }
+      node = node.parentElement;
+    }
+    let container = element.parentElement;
+    while (container && container !== document.body && container !== document.documentElement) {
+      if (container.id || (container.classList && container.classList.length)) {
+        return { title: '', container };
+      }
+      container = container.parentElement;
+    }
+    return { title: '', container: element.parentElement };
+  };
+  const describeFormControl = (element, includeOptions, maxOptionsPerSelect) => {
+    const tag = element.tagName.toLowerCase();
+    const label = labelOf(element);
+    const entry = {
+      tag,
+      type: element.getAttribute('type') || (tag === 'select' ? 'select-one' : tag === 'textarea' ? 'textarea' : ''),
+      id: element.id || '',
+      name: element.getAttribute('name') || '',
+      selector: uniqueSelector(element),
+      label,
+      required: Boolean(element.required) || element.getAttribute('aria-required') === 'true' || /[*＊]\s*$/.test(label),
+      visible: visible(element),
+      disabled: Boolean(element.disabled) || element.getAttribute('aria-disabled') === 'true',
+      placeholder: element.getAttribute('placeholder') || '',
+      value: typeof element.value === 'string' ? element.value : ''
+    };
+    if (includeOptions && tag === 'select') {
+      const all = Array.from(element.options || []);
+      const list = all.slice(0, maxOptionsPerSelect).map(option => ({
+        value: option.value,
+        text: normalise(option.textContent || option.label || ''),
+        selected: Boolean(option.selected)
+      }));
+      entry.optionsCount = all.length;
+      entry.optionsTruncated = all.length > list.length;
+      entry.options = list;
+    }
+    return entry;
+  };
+  const getFormSchema = (options = {}) => {
+    const includeHidden = options?.includeHidden !== false;
+    const includeOptions = options?.includeOptions !== false;
+    const maxControls = clampFormNumber(options?.maxControls, 1, 2000, 500);
+    const maxOptionsPerSelect = clampFormNumber(options?.maxOptionsPerSelect, 1, 2000, 300);
+    const rootSelector = typeof options?.rootSelector === 'string' ? options.rootSelector.trim() : '';
+
+    let root = document;
+    if (rootSelector) {
+      try {
+        root = document.querySelector(rootSelector);
+      } catch (error) {
+        return { error: `INVALID_SELECTOR: ${error.message}` };
+      }
+      if (!root) return { error: `INVALID_SELECTOR: no element matched ${rootSelector}` };
+    }
+
+    const all = Array.from(root.querySelectorAll(FORM_CONTROL_SELECTOR));
+    const matched = includeHidden ? all : all.filter(element => visible(element));
+    const controls = matched.slice(0, maxControls);
+
+    const sections = [];
+    const seen = new Map();
+    for (const element of controls) {
+      const group = groupOf(element);
+      let section = seen.get(group.container);
+      if (!section) {
+        section = { title: group.title, selectorHint: uniqueSelector(group.container), controls: [] };
+        seen.set(group.container, section);
+        sections.push(section);
+      }
+      section.controls.push(describeFormControl(element, includeOptions, maxOptionsPerSelect));
+    }
+    const optionsTruncated = sections.some(section => section.controls.some(control => control.optionsTruncated));
+
+    return {
+      url: location.href,
+      title: document.title,
+      matchedControls: matched.length,
+      returnedControls: controls.length,
+      truncated: matched.length > controls.length || optionsTruncated,
+      sections
+    };
+  };
+
   globalThis.__webpilot = {
     page,
     pageTree,
@@ -1152,6 +1310,7 @@
     verify,
     extract,
     getResourceList,
+    getFormSchema,
     safeEvaluate,
     hover,
     pressKey,

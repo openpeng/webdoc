@@ -72,7 +72,7 @@ let apiAnalysisListenerActive = false;
 const TAB_SCOPED_COMMANDS = new Set([
   'navigate', 'click', 'clickAt', 'type', 'waitFor', 'verify', 'extract',
   'getPageInfo', 'inspect', 'probeSelector', 'getPageText', 'screenshot', 'getResources',
-  'evaluate', 'extractTable', 'startNetworkCapture', 'stopNetworkCapture', 'getNetworkResources',
+  'evaluate', 'extractTable', 'startNetworkCapture', 'stopNetworkCapture', 'getNetworkResources', 'getFormSchema',
   'hover', 'pressKey', 'scroll', 'selectOption', 'dragDrop', 'waitForDynamic', 'iframeAction',
   'uploadFile', 'handleDialog', 'downloadFile',
   'reload', 'goBackForward', 'getURL', 'fullPageScreenshot', 'elementScreenshot',
@@ -535,6 +535,9 @@ async function dispatchCommand(msg, sessionId) {
       break;
     case 'getNetworkResources':
       await cmdGetNetworkResources(msg.options, msg.tabId, msg.requestId);
+      break;
+    case 'getFormSchema':
+      await cmdGetFormSchema(msg.options, msg.tabId, msg.requestId);
       break;
     
     case 'replayApiRequest':
@@ -1294,6 +1297,65 @@ async function cmdExtractTable(spec, tabId, requestId) {
 }
 
 // ===== 方案 1: CDP Network 域监控 =====
+// 单条响应体上限：默认 2MB，允许 64KB~5MB（与 mcp-server/src/network-capture.ts 同口径）。
+// vm 沙箱测试不执行 importScripts，取不到 helpers 里的常量，故逐项兜底。
+function clampMaxBodyBytes(value) {
+  const min = typeof NETWORK_MAX_BODY_BYTES_MIN !== 'undefined' ? NETWORK_MAX_BODY_BYTES_MIN : 65536;
+  const max = typeof NETWORK_MAX_BODY_BYTES_MAX !== 'undefined' ? NETWORK_MAX_BODY_BYTES_MAX : 5242880;
+  const fallback = typeof NETWORK_MAX_BODY_BYTES_DEFAULT !== 'undefined' ? NETWORK_MAX_BODY_BYTES_DEFAULT : 2097152;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+// 只采文本类 MIME 的响应体：JSON/XML/JS/表单；二进制资源不采，避免撑爆内存。
+function isTextualMime(mimeType) {
+  const type = String(mimeType || '').toLowerCase();
+  if (!type) return false;
+  if (type.startsWith('text/')) return true;
+  return type.includes('json')
+    || type.includes('xml')
+    || type.includes('javascript')
+    || type.includes('x-www-form-urlencoded')
+    || type.includes('graphql');
+}
+
+function byteLength(text) {
+  if (typeof TextEncoder === 'undefined') return String(text || '').length;
+  return new TextEncoder().encode(String(text || '')).length;
+}
+
+// 主机名过滤：host === domain || host.endsWith('.' + domain)（与 MCP 侧同口径）。
+function matchesHostDomain(url, domain, includeSubdomains) {
+  const target = String(domain || '').trim().toLowerCase().replace(/^\*\./, '');
+  if (!target) return true;
+  let host = '';
+  try { host = new URL(String(url || '')).hostname.toLowerCase(); } catch { host = ''; }
+  if (!host) return false;
+  if (host === target) return true;
+  if (!includeSubdomains) return false;
+  return host.endsWith('.' + target);
+}
+
+// 采集单条响应体原文：仅文本类 MIME，超限截断并标记。失败即无响应体（重定向/缓存/空 body）。
+async function collectResponseBody(tabId, capture, requestId) {
+  const entry = capture.entriesById?.get(requestId);
+  if (!entry || entry.responseBody !== undefined) return;
+  if (!isTextualMime(entry.mimeType)) return;
+  try {
+    const result = await chrome.debugger.sendCommand({ tabId }, 'Network.getResponseBody', { requestId });
+    if (!result || typeof result.body !== 'string') return;
+    if (result.base64Encoded) return;
+    const maxBytes = capture.maxBodyBytes || 2097152;
+    const bytes = byteLength(result.body);
+    const truncated = bytes > maxBytes;
+    entry.responseBody = truncated ? result.body.slice(0, maxBytes) : result.body;
+    entry.responseBodyBytes = bytes;
+    entry.responseBodyTruncated = truncated;
+  } catch {
+    // 响应体不可用：该条不挂 responseBody
+  }
+}
+
 async function cmdStartNetworkCapture(filter, tabId, requestId) {
   const target = await getTargetTabId(tabId);
   const startedAt = Date.now();
@@ -1308,8 +1370,13 @@ async function cmdStartNetworkCapture(filter, tabId, requestId) {
     networkCaptures.set(target, {
       resources: [],
       requestDetails: new Map(),
+      entriesById: new Map(),
       active: true,
       filter: filter || {},
+      // 完整响应体采集默认关闭（与 api_discover 的同名参数互不影响）；
+      // maxBodyBytes 只作用于本次采集会话，越界收敛到 64KB~5MB。
+      captureResponseBody: filter?.captureResponseBody === true,
+      maxBodyBytes: clampMaxBodyBytes(filter?.maxBodyBytes),
       startedAt: new Date().toISOString()
     });
 
@@ -1366,8 +1433,19 @@ async function cmdStartNetworkCapture(filter, tabId, requestId) {
           if (capture.filter.mimeType && !entry.mimeType.includes(capture.filter.mimeType)) return;
 
           capture.resources.push(entry);
+          capture.entriesById.set(entry.requestId, entry);
           // Cap at 1000 entries to avoid memory issues
-          if (capture.resources.length > 1000) capture.resources.shift();
+          if (capture.resources.length > 1000) {
+            const dropped = capture.resources.shift();
+            if (dropped?.requestId) capture.entriesById.delete(dropped.requestId);
+          }
+        }
+      }
+
+      if (method === 'Network.loadingFinished') {
+        const capture = networkCaptures.get(target);
+        if (capture?.captureResponseBody) {
+          collectResponseBody(target, capture, params.requestId);
         }
       }
     });
@@ -1413,6 +1491,10 @@ async function cmdGetNetworkResources(options, tabId, requestId) {
     if (options?.mimeType) resources = resources.filter(r => r.mimeType.includes(options.mimeType));
     if (options?.type) resources = resources.filter(r => r.type === options.type);
     if (typeof options?.minStatus === 'number') resources = resources.filter(r => r.status >= options.minStatus);
+    // 精确取单条已采集样本（CDP requestId）
+    if (options?.requestId) resources = resources.filter(r => r.requestId === options.requestId);
+    // 主机名过滤，可含同根域子域
+    if (options?.domain) resources = resources.filter(r => matchesHostDomain(r.url, options.domain, options.includeSubdomains === true));
 
     // Sort by timestamp descending (most recent first)
     resources = resources.slice().sort((a, b) => b.timestamp - a.timestamp);
@@ -1421,12 +1503,29 @@ async function cmdGetNetworkResources(options, tabId, requestId) {
     const limit = Math.max(1, Math.min(options?.limit || 100, 500));
     resources = resources.slice(0, limit);
 
+    // 请求头由 requestId join requestDetails 得到；includeBodies=false 时不带响应体原文。
+    const includeBodies = options?.includeBodies === true;
+    const payload = resources.map(resource => {
+      const requestDetail = capture.requestDetails.get(resource.requestId);
+      const out = {
+        ...resource,
+        requestHeaders: requestDetail?.headers || {},
+        responseHeaders: resource.headers || {}
+      };
+      if (!includeBodies) {
+        delete out.responseBody;
+        delete out.responseBodyBytes;
+        delete out.responseBodyTruncated;
+      }
+      return out;
+    });
+
     sendToDaemon({
       type: 'getNetworkResourcesResult',
       requestId,
       success: true,
-      resources,
-      count: resources.length,
+      resources: payload,
+      count: payload.length,
       totalCaptured: capture.resources.length,
       active: capture.active,
       startedAt: capture.startedAt,
@@ -1434,6 +1533,21 @@ async function cmdGetNetworkResources(options, tabId, requestId) {
     });
   } catch (e) {
     sendToDaemon({ type: 'getNetworkResourcesResult', requestId, success: false, error: e.message });
+  }
+}
+
+// ===== 表单快照命令 =====
+// 纯只读：导出整页表单控件与 <select> 全量选项，不触发点击或修改。
+async function cmdGetFormSchema(options, tabId, requestId) {
+  const target = await getTargetTabId(tabId);
+  const startedAt = Date.now();
+  try {
+    const result = await callPageTool(target, 'getFormSchema', [options || {}]);
+    logOperation({ action: 'getFormSchema', tabId: target, success: !result?.error, durationMs: Date.now() - startedAt });
+    sendToDaemon({ type: 'getFormSchemaResult', requestId, success: true, ...result });
+  } catch (e) {
+    logOperation({ action: 'getFormSchema', tabId: target, success: false, error: e.message, durationMs: Date.now() - startedAt });
+    sendToDaemon({ type: 'getFormSchemaResult', requestId, success: false, error: e.message });
   }
 }
 

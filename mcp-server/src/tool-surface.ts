@@ -65,7 +65,7 @@ export function createToolSurface(legacy: ToolDefinition[]) {
     target: "list_api_domains", schema: { type: "object", properties: {}, required: [], additionalProperties: false },
   }]]));
   const mappings: Record<string, Record<string, string>> = {
-    browser_read: { info: "get_page_info", inspect: "inspect", text: "get_page_text", table: "extract_table", resources: "get_resources", iframe_text: "extract_iframe_text" },
+    browser_read: { info: "get_page_info", inspect: "inspect", text: "get_page_text", table: "extract_table", resources: "get_resources", iframe_text: "extract_iframe_text", form_schema: "get_form_schema" },
     browser_act: { click: "click", type: "type", hover: "hover", press_key: "press_key", scroll: "scroll", select_option: "select_option", drag_drop: "drag_drop", wait: "wait_for", wait_dynamic: "wait_for_dynamic", click_at: "click_at" },
     browser_debug: { evaluate: "evaluate", network_start: "start_network_capture", network_stop: "stop_network_capture", network_resources: "get_network_resources", replay: "replay_api_request", console: "get_console_logs", probe_selector: "probe_selector", selector_cache: "get_selector_cache", action_log: "get_action_log" },
     api_commands: { list: "list_api_commands", get: "get_api_command" },
@@ -88,9 +88,9 @@ export function createToolSurface(legacy: ToolDefinition[]) {
   callSchema.anyOf = [{ required: ["commandId"] }, { required: ["name"] }];
   const descriptions: Record<string, string> = {
     browser_page: "页面导航、标签列表、截图、上传下载、PDF 与弹窗。",
-    browser_read: "读取页面结构、正文、表格与资源，支持 iframe 和 Shadow DOM。text 支持 Markdown/直接 HTML；iframe_text 可跨域降级。",
+    browser_read: "读取页面结构、正文、表格与资源，支持 iframe 和 Shadow DOM。text 支持 Markdown/直接 HTML；iframe_text 可跨域降级；form_schema 导出整页表单控件与下拉选项快照。",
     browser_act: "页面交互与等待。click/type 需 selector 或 intent；shadow 操作需 innerSelector 或 selector。",
-    browser_debug: "执行脚本、网络捕获与重放、控制台及定位诊断。evaluate 为本地全权限 JavaScript，可使用 fetch/document.cookie/window.open；replay 复用已捕获请求。",
+    browser_debug: "执行脚本、网络捕获与重放、控制台及定位诊断。evaluate 为本地全权限 JavaScript，可使用 fetch/document.cookie/window.open；replay 复用已捕获请求；network_start 可开启完整响应体采集，network_resources 支持 requestId、跨子域与完整报文输出。",
     api_discover: "发现页面 API 并保存域名命令集。start → 操作页面 → stop_and_analyze；analyze_current 分析现有抓包；scan_site 解析 JS/HAR/SAZ/OpenAPI/命令包。远端源默认同源且拒绝私网；跨域/私网须显式开关。静态推导需复核。",
     api_commands: "domains 纯本地列出有缓存命令的域名及总数（包含禁用命令，不代表实测通过），无需 domain/tabId/浏览器；list 查看域名能力；get 查看完整接口定义，需 commandId 或 name。",
     api_manage: "导入导出、人工更新、禁用删除及缓存健康度。disable/delete 需 commandId；clear_domain 清除整个域名缓存。",

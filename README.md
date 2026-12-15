@@ -1,5 +1,7 @@
 # WebPilot MVP
 
+> **AI Agent 一键安装与站点取证使用指南（中文）**：如果直接把本项目交给 AI Agent 安装，请让 Agent 优先阅读 **[AGENT_INSTALL.md](./AGENT_INSTALL.md)**（请从 `mcp-server/` 源码编译，以确保包含本分支的站点蓝图探测增强能力）。
+
 WebPilot lets an MCP-compatible AI client control Chrome through a locally installed extension.
 
 ## Architecture
@@ -88,7 +90,7 @@ The default `tools/list` advertises exactly seven entrances:
 | Tool | Actions / purpose |
 | --- | --- |
 | `browser_page` | `list_tabs`, `navigate`, `screenshot`, `get_url`, `reload`, `go_back`, `go_forward`, `full_screenshot`, `element_screenshot`, `upload_file`, `download_file`, `save_pdf`, `handle_dialog` |
-| `browser_read` | `info`, `inspect`, `text`, `table`, `resources`, `iframe_text`, `iframe_query`, `shadow_query`, `shadow_text` |
+| `browser_read` | `info`, `inspect`, `text`, `table`, `resources`, `iframe_text`, `iframe_query`, `shadow_query`, `shadow_text`, `form_schema` |
 | `browser_act` | `click`, `type`, `hover`, `press_key`, `scroll`, `select_option`, `drag_drop`, `wait`, `wait_dynamic`, `click_at`, `iframe_click`, `shadow_click`, `shadow_type` |
 | `browser_debug` | `evaluate`, `network_start`, `network_stop`, `network_resources`, `replay`, `console`, `probe_selector`, `selector_cache`, `action_log` |
 | `api_discover` | `start`, `stop_and_analyze`, `analyze_current`, `scan_site` (formerly `analyze_page_apis`) |

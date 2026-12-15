@@ -14,7 +14,6 @@
 // ============================================================================
 // 1. 版本、文件与时间（同步 api-command-types.ts §1）
 // ============================================================================
-
 const SCHEMA_VERSION = 1;
 const SUPPORTED_SCHEMA_VERSION = 1;
 const CACHE_VERSION = 1;
@@ -273,6 +272,16 @@ const PARAM_RESERVED_NAMES = [
   'sessionid', 'requestid', 'analysisid', 'risk', 'commandid', 'dryrun', 'options'
 ];
 const REQUEST_PARAM_NAME_DENYLIST = [...RESPONSE_SENSITIVE_FIELDS, ...PARAM_RESERVED_NAMES];
+
+// ============================================================================
+// 9. 网络探测增强（同步 mcp-server/src/network-capture.ts）
+// ============================================================================
+
+// 单条响应体上限：默认 2MB，允许 64KB~5MB，越界自动收敛。
+// 仅作用于 browser_debug 的采集会话，与 api_discover 的采样上限互不影响。
+const NETWORK_MAX_BODY_BYTES_MIN = 65536;
+const NETWORK_MAX_BODY_BYTES_MAX = 5242880;
+const NETWORK_MAX_BODY_BYTES_DEFAULT = 2097152;
 
 // ============================================================================
 // 8. 过滤 / 采样 / 命名辅助清单（同步 §8）

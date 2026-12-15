@@ -14,7 +14,7 @@ Only these seven tools are advertised by default. Except for `api_call`, choose 
 | Tool | Actions / purpose |
 | --- | --- |
 | `browser_page` | `list_tabs`, `navigate`, `screenshot`, `get_url`, `reload`, `go_back`, `go_forward`, `full_screenshot`, `element_screenshot`, `upload_file`, `download_file`, `save_pdf`, `handle_dialog` |
-| `browser_read` | `info`, `inspect`, `text`, `table`, `resources`, `iframe_text`, `iframe_query`, `shadow_query`, `shadow_text` |
+| `browser_read` | `info`, `inspect`, `text`, `table`, `resources`, `iframe_text`, `iframe_query`, `shadow_query`, `shadow_text`, `form_schema` |
 | `browser_act` | `click`, `type`, `hover`, `press_key`, `scroll`, `select_option`, `drag_drop`, `wait`, `wait_dynamic`, `click_at`, `iframe_click`, `shadow_click`, `shadow_type` |
 | `browser_debug` | `evaluate`, `network_start`, `network_stop`, `network_resources`, `replay`, `console`, `probe_selector`, `selector_cache`, `action_log` |
 | `api_discover` | `start`, `stop_and_analyze`, `analyze_current`, `scan_site` |
@@ -101,6 +101,18 @@ Prefer `api_commands({action:"domains"})` → `api_commands({action:"list", doma
 3. `browser_debug({action:"network_resources", ...})` to find the request and its capture ID.
 4. `browser_debug({action:"replay", captureRequestId, ...})` with the required pagination overrides. Replaying a request retains its external effects; assess the actual request before executing it.
 5. Keep capture active while replaying, then stop with `browser_debug({action:"network_stop"})`. Export authorized results locally; do not persist business samples in reusable workflows.
+
+## Site blueprint capture (forms + full request/response bodies)
+
+For one-off site reverse-engineering, capture the whole contract in one pass instead of reading it request by request:
+
+1. `browser_debug({action:"network_start", captureResponseBody:true, maxBodyBytes:2097152})` — response bodies are **not** collected by default; `captureResponseBody` turns it on for this capture session only, and `maxBodyBytes` caps one response body (64KB~5MB, default 2MB).
+2. Operate the page manually (switch tabs, open dropdowns, submit the form).
+3. `browser_read({action:"form_schema", includeHidden:true})` — one snapshot of every form control (group, label, required, tag/type/id/name, placeholder) plus the full `<option>` list of each `<select>`. `includeHidden:false` keeps visible controls only, `rootSelector` scopes the scan, `maxControls` / `maxOptionsPerSelect` cap the size.
+4. `browser_debug({action:"network_resources", includeBodies:true, domain:"example.com", includeSubdomains:true})` — full request/response bodies as JSON. Narrow with `requestId` for one large entry, `domain` + `includeSubdomains` for multi-subdomain sites, or `urlContains` / `mimeType` / `type` / `minStatus`.
+5. `browser_debug({action:"network_stop"})` when done.
+
+Bodies are redacted by default (`redactSecrets`, default `true`): credential headers and sensitive field values (password / token / cookie / id_card / real_name / user_name / xingming / idcard / …) become `[REDACTED]` while the key names stay intact. A generic `name` key is **deliberately not redacted** — recruitment-site dictionaries are almost all `{"name":"XX大学"}` shaped, and redacting it would destroy the dictionary data this tool exists to collect. Set `redactSecrets:false` only when the payload must be reproduced byte for byte. `maxBodyChars` (default 50000, max 500000) caps each body. `multipart/form-data` uploads are reported as field names only — binary content is never returned.
 
 ## Optional advanced tasks and workflows
 

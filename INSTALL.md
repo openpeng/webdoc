@@ -1,5 +1,7 @@
 # Install WebPilot
 
+> **给 AI Agent 的一键安装手册（中文）**：请直接按 **[AGENT_INSTALL.md](./AGENT_INSTALL.md)** 执行（含源码编译、Antigravity / Cursor / Claude Code / Codex MCP 注册、Chrome 扩展加载指引与自检验收）。
+
 WebPilot connects an MCP-compatible AI client to Chrome through a local Chrome extension. Multiple MCP Server processes can run at the same time: the first process to bind port `8765` becomes the **leader** (it owns the extension connection), and every other process becomes a **follower** that forwards commands through the leader. Do not run the legacy `daemon/` package.
 
 ## Prerequisites
@@ -55,9 +57,10 @@ The published package ships the compiled `dist/`, `definitions/`, `skills/`, and
 
 ### Alternative: build from source
 
-From the project root:
+From the `mcp-server/` directory (the repository root has no `package.json`):
 
 ```bash
+cd mcp-server
 npm install
 npm run build
 ```
