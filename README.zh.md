@@ -72,9 +72,38 @@ MCP Server 现已内置 WebSocket bridge。不要启动旧的 `daemon/` 包：�
 | `WEBPILOT_LEADER_HOST` | `127.0.0.1` | follower 拨号 leader 的主机；跨机共享 leader 时指向 leader 所在主机。 |
 | `WEBPILOT_GROUP_TTL_MIN` | `30` | 空闲会话标签组在被垃圾回收前的保留分钟数（leader 进程）。 |
 | `WEBPILOT_MAX_GROUPS` | `5` | 会话标签组的最大数量；最旧的空闲组优先关闭。 |
+| `WEBPILOT_SESSION_ID` | 未设置 | 宿主注入的会话 id，作为归属键，使每个对话都能精确认领属于自己的组。 |
+| `WEBPILOT_ALLOW_CROSS_AGENT_RECLAIM` | `0` | 允许接管属于其他会话的空闲组（同时继承其已登录页面）。 |
+| `WEBPILOT_ENABLE_ADVANCED_TOOLS` | 未设置 | 只有字面量 `1` 才会在七个默认入口之外额外展示高级工具。改完需重启/重连 MCP 客户端。 |
+| `WEBPILOT_AUTH_TOKEN` | 未设置 | **非回环**扩展连接需要携带的口令（`ws://<host>:<port>/?token=<口令>`）。回环连接无需口令，本机用法不变。若设 `WEBPILOT_HOST=0.0.0.0` 又未设口令，bridge 会打印警告并接受任意远端客户端。 |
+| `WEBPILOT_TASK_LOG_DIR` | `.webpilot-task-logs/` | 任务证据 JSONL、失败截图目录，同时是下面若干输出目录的默认回退基准。 |
+| `WEBPILOT_SELECTOR_CACHE_DIR` | 回退 `WEBPILOT_TASK_LOG_DIR` | `selector-cache.json` 所在目录。 |
+| `WEBPILOT_ADAPTER_DIR` | 未设置 | 在仓库内置 `definitions/adapters/` 之外**追加**加载的适配器目录；相同 `id` 覆盖内置。 |
+| `WEBPILOT_WORKFLOW_DEF_DIR` | 未设置 | 在内置 `definitions/workflows/` 之外追加加载的预置工作流目录。 |
+| `WEBPILOT_WORKFLOW_DIR` | 回退 `WEBPILOT_TASK_LOG_DIR` | 已保存 `workflows.json` 所在目录。 |
 | `WEBPILOT_API_COMMAND_DIR` | 回退到 `WEBPILOT_TASK_LOG_DIR`，再回退 `.webpilot-task-logs/` | 按精确 hostname 分组的本地 `api-commands.json` 缓存目录（API 命令集专用）。 |
 
 ## 工具列表
+
+默认 `tools/list` 只展示以下七个入口：
+
+| 工具 | action / 用途 |
+| --- | --- |
+| `browser_page` | `list_tabs`, `navigate`, `screenshot`, `get_url`, `reload`, `go_back`, `go_forward`, `full_screenshot`, `element_screenshot`, `upload_file`, `download_file`, `save_pdf`, `handle_dialog` |
+| `browser_read` | `info`, `inspect`, `text`, `table`, `resources`, `iframe_text`, `iframe_query`, `shadow_query`, `shadow_text`, `form_schema` |
+| `browser_act` | `click`, `type`, `hover`, `press_key`, `scroll`, `select_option`, `drag_drop`, `wait`, `wait_dynamic`, `click_at`, `iframe_click`, `shadow_click`, `shadow_type` |
+| `browser_debug` | `evaluate`, `network_start`, `network_stop`, `network_resources`, `replay`, `console`, `probe_selector`, `selector_cache`, `action_log` |
+| `api_discover` | `start`, `stop_and_analyze`, `analyze_current`, `scan_site`（原 `analyze_page_apis`） |
+| `api_commands` | `domains`, `list`, `get`——只查本地命令，不执行 |
+| `api_call` | 独立执行入口，用 `commandId` 或 `name` 定位命令，`params` 传业务参数；**无 `action` 字段** |
+
+动作分支是严格的：缺必填字段、或带上属于其他分支的字段，都会在执行前被拒绝；请以所选分支的实时 schema 为准。常规多步操作走 `browser_read({action:"info"})` → `browser_act({action:"click", selector:"..."})` → 等待/重读并验证。`browser_read({action:"text"})` 另支持 `format:"markdown"`，由 turndown 转成 Markdown 省 token（可调 `gfm`、`headingStyle`、`bulletListMarker`、`codeBlockStyle`、`emDelimiter`、`strongDelimiter`、`linkStyle`、`baseUrl`、`remove`、`keep`、`returnFormat`），也可直接传 `html` 字符串**不经浏览器**转换；`maxChars` 默认 50000、上限 200000。调用前先查 `api_commands({action:"domains"})` → `api_commands({action:"list", domain:"example.com"})` → `api_commands({action:"get", domain:"example.com", commandId:"..."})`（或 `name`），只有无可用命令时才去发现。`domains` 是纯本地的缓存域名摘要：不接受 `domain` / `tabId`，不需要浏览器，也不代表端点已验证可调用；它返回 `{domains:[{domain,total}],warnings:[]}`，省略空域名并按域名排序，`total` 含禁用/弃用命令而非当前可调用数。`list` 默认可能排除禁用条目，需要时用 `includeDisabled:true` 查看并读 `warnings`，它还接受 `keyword` / `risk` 过滤。写命令未带 `confirm:true` 只返回预览、不发请求；确认不会绕过域名白名单、只读模式、紧急停止或目标 URL 校验。
+
+设服务端环境变量 `WEBPILOT_ENABLE_ADVANCED_TOOLS=1` 才会额外展示 `cleanup_sessions`、`claim_session`、`browser_status`、`browser_config`、`browser_cookie`、`browser_task`、`task_workflow`、`adapter`、`webmcp`、`ai_search`，且只认字面量 `1`。任务/工作流还需调用环境开启 `enable_task_mode`；它是可选项，不是多步浏览的前置条件。会话归属、登录态与安全边界均不变。
+
+### 兼容名称参考
+
+下面这份按旧名展开的清单对既有集成仍可调用，但不是默认展示面。新调用请用上面七个入口：page/read/act/debug 的 action 包装对应浏览器操作，API 的 domains/list/get 用 `api_commands`，发现用 `api_discover`，执行用 `api_call`。包/缓存维护写在 browser Skill 里：`api_manage` 与原始维护名称仍是服务端兼容路由，即使开了高级工具也不展示。Skill 描述流程，本身不是执行引擎：未列出的名字需要客户端支持直接 MCP 调用，不能假设每个宿主都能调。下面的高级章节仅在其工具可见时适用（任务还需开启任务模式），详细章节里的旧名示例同样适用上述映射。
 
 | 工具 | 说明 |
 | --- | --- |
@@ -87,7 +116,7 @@ MCP Server 现已内置 WebSocket bridge。不要启动旧的 `daemon/` 包：�
 | `click_at` | 点击 `inspect` 或最新截图返回坐标处的可见可操作元素。 |
 | `type` | 向 CSS 定位符输入文本。 |
 | `screenshot` | 截取浏览器可见区域。 |
-| `execute_js` | 已废弃并禁用；请使用受限的观察类工具。 |
+| `execute_js` | 页面脚本执行的兼容别名；新调用请用 `browser_debug({action:"evaluate", expression:"..."})`。执行仍受扩展本地安全控制约束。 |
 | `list_tabs` | 列出浏览器标签页。 |
 | `wait_for` | 等待定位符可见 / 已挂载 / 已隐藏。 |
 | `get_action_log` | 读取近期操作的耗时与错误（不含输入文本与脚本）。 |
@@ -107,7 +136,7 @@ MCP Server 现已内置 WebSocket bridge。不要启动旧的 `daemon/` 包：�
 | `set_task_plan` / `run_planned_step` | 存储 Agent 计划并执行一个已验证的计划步骤。 |
 | `save_task_as_workflow` / `start_workflow` | 将完成的计划沉淀为参数化、可复用的工作流。 |
 | `recommend_workflows` | 推荐匹配当前页面域名的已完成工作流；它从不自动执行。 |
-| `get_webmcp_health` | 检测当前页面是否支持 WebMCP（`document.modelContext`），返回 `available` 与在用 API 变体。 |
+| `get_webmcp_health` | 检测当前页面是否支持 WebMCP（`document.modelContext`，缺失时回退 `navigator.modelContext`），返回 `available` 与实际在用的 API 变体。 |
 | `list_webmcp_tools` | 列出页面通过 WebMCP 注册的全部工具（含 `name`、`description`、`inputSchema`、`annotations`）。 |
 | `execute_webmcp_tool` | 按名称执行某个 WebMCP 注册工具并传入结构化输入。这是原生通道——比 DOM 自动化更快更稳。 |
 | `probe_page_capabilities` | 多维度页面能力扫描：WebMCP 工具、声明式表单、JSON-LD 动作、DOM 语义模式、网络 API 端点。用于决定最优执行策略。 |
@@ -124,12 +153,12 @@ MCP Server 现已内置 WebSocket bridge。不要启动旧的 `daemon/` 包：�
 | `ai_search` | AI 搜索摘要：一次调用拿到百度「AI 智能回答」全文 + 引用来源，免开网页、免抓包。走 `chat-ws.baidu.com/baikan/conversation` 的 SSE 生成流（无需签名/token），移动站 SSR 作为兜底。 |
 
 ## API 命令集（分析 → 沉淀 → 免开网页调用）
-九个工具把「一次性抓包」变成**按精确 hostname 隔离的本地**命令集。发现接口有两条入口，可叠加使用：
+三个默认 API 入口（`api_discover`、`api_commands` 与独立 `api_call`）把「一次性抓包」变成**按精确 hostname 隔离的本地**命令集；下文详细示例里的旧名按上面的兼容映射理解。发现接口有两条入口，可叠加使用：
 1. **抓包分析（真实流量，参数与响应最准）**：`analyze_page_apis({action:"start", captureResponseBody:true})` → 在页面上操作目标功能 → `analyze_page_apis({action:"stop_and_analyze", mode:"merge"})`。报告含 `commandCount`、`needsReview[]`、`diff`、`preservedManualEdits[]`、`warnings[]`。`analyze_current` 一次性解析已有的 `start_network_capture` 缓冲区，不采样响应体，产物一律标为需人工复核。
-2. **静态推导（零 UI，整站骨架）**：`analyze_page_apis({action:"scan_site", domain:"example.com", sources:[{kind:"js", url:"https://example.com/static/app.js"}, {kind:"openapi", text:"{...}"}]})`。MCP Server 直接读取前端产物 / 规格 / 归档流量，**不经过浏览器、不 attach debugger、不依赖标签页与登录会话**，一次拿到整站接口骨架；再用 `mode:"merge"` 与真实抓包结果互补。`kind` 支持 `js` / `har` / `openapi` / `commands`，`text` 内联优先于 `url`。详见 [SiteScan 设计](docs/api-command-site-scan-design.md)。
+2. **静态推导（零 UI，整站骨架）**：`analyze_page_apis({action:"scan_site", domain:"example.com", sources:[{kind:"js", url:"https://example.com/static/app.js"}, {kind:"openapi", text:"{...}"}]})`。MCP Server 直接读取前端产物 / 规格 / 归档流量，**不经过浏览器、不 attach debugger、不依赖标签页与登录会话**，一次拿到整站接口骨架；再用 `mode:"merge"` 与真实抓包结果互补。`kind` 支持 `js` / `har` / `fiddler_saz` / `openapi` / `commands`，`text` 内联优先于 `url`；`fiddler_saz` 接受 Fiddler SAZ 会话（raw HTTP 文本、HTTP XML 文本，或 base64 的 `.saz` 归档），与 `har` 同属真实流量归档。详见 [SiteScan 设计](docs/api-command-site-scan-design.md)。
 2.1 **登录态补采（bundle 需要会话才能取时）**：加 `collectViaExtension:true`，URL 类数据源改由扩展侧取文本——页面上下文 fetch → Service Worker fetch → 浏览器缓存（CDP `Page.getResourceContent`）三层 fallback，借用页面自身的会话，Node 直读 401 的 bundle 也能拿到；`discoverBundles:true` 还会从当前标签页自动发现已加载的 JS 并补采。取到的文本仍交给**同一个 `scanSources()`** 解析，扫描逻辑只有一份；原文只在内存流转、不落盘、不进日志。详见 [BundleCollect 设计](docs/api-command-bundle-collect-design.md)。
 3. **沉淀 / 发现**：命令存于 `WEBPILOT_API_COMMAND_DIR` 下的 `api-commands.json`，按精确 hostname 分组。再次访问同域名时，`navigate` 与 `probe_page_capabilities` 会自动追加 `apiCommands` 摘要（**只推荐、不执行，零网络请求**）。`list_api_commands(domain)` 取回精简卡片，`get_api_command` 查看完整定义，`update_api_command` 用 `manuallyEdited: true` 保护人工修正。
-4. **调用**：`call_api_command({name:"list.courses", params:{...}})` 渲染持久化模板，在扩展 service worker 中以 `credentials:'include'` 执行——Cookie 由 Chrome 自身按最终 URL 匹配，无需打开页面、无需标签页、无需抓包缓冲区。写命令（`risk:"write"`）未带 `confirm: true` 时返回脱敏 `preview` 与 `confirmationRequired: true`，**一个网络请求都不发**。
+4. **调用**：`call_api_command({name:"list.courses", params:{...}})` 渲染持久化模板，在扩展 service worker 中以 `credentials:'include'` 执行——Cookie 由 Chrome 自身按最终 URL 匹配，无需打开页面、无需标签页、无需抓包缓冲区。写命令（`risk:"write"`）未带 `confirm: true` 时返回 `confirmationRequired: true` 与 `preview`，而 `preview` 只含 `method` / `urlTemplate` / `paramNames` / `risk`，**不含任何参数取值与渲染后的 body**，且**一个网络请求都不发**。带 `confirm: true` 重发是唯一执行方式，`preview` 不会留下可复用的状态。
 5. **交付 / 接手**：`export_api_commands({domain, path})` 导出可审查的命令集文件；`import_api_commands({domain, path, overwrite})` 把它读回来。**命令包格式本身就是交付单元**——命令集可以被分享、进版本库、在不重新分析站点的前提下直接调用。导入同样走白名单重建，`urlTemplate` 的主机改写为目标域名。复合命令（多步编排，见下）随包一起交付。
 **静态推导默认放开，且每项放开都对应一个开关。** 想收紧某一项，改一个入参即可：私网 / 回环地址（`allowPrivateHosts`）、跨 hostname 脚本源（`allowCrossHost` + `extraHosts`）、严格路径判定（`loosePaths: false`）、保守风险判定（`trustSpec: false`）、严格响应脱敏（`strictRedaction: true`）。放开后的默认行为：
 - `risk` 按**真实 HTTP method** 判定——GET / HEAD / OPTIONS → `read`，其余 → `write`。静态来源没有响应证据，但已知的 method 足以区分读与写；扩展侧还会按 method 独立重新派生只读属性。
@@ -154,7 +183,26 @@ MCP Server 现已内置 WebSocket bridge。不要启动旧的 `daemon/` 包：�
 - **依赖 = 显式映射表**：`from` 把步骤参数映射到上一步响应的某个路径。取值优先级是**映射 > 调用方传值 > 步骤固定值**；映射覆盖了调用方传值时，覆盖事实会记录在结果里，不会被静默丢弃。
 - **预检零请求**：子命令缺失、写操作未确认、步骤静态参数不合法，都**一个请求都不发**。某步取值路径未命中时，**该步零请求**，已执行的前序步骤列在 `warnings[]` 里。
 - **风险只升不降**：步骤不能自述 `read` 把写子命令降级；嵌套复合命令直接拒绝。
+**请求体形态（`bodyFormat`）**：请求体并不总是 JSON。阿里云控制台网关这类接口用 `application/x-www-form-urlencoded`，修复前生成的命令会**整个丢掉请求体**——URL 正确、body 为空，服务端按缺参拒绝。现在每条命令都记录 `bodyFormat`，缺省 `json`，与此前行为逐字等价，旧缓存无需迁移。
+- `json`（缺省）：用 `JSON.stringify` 渲染，扩展侧补 `application/json`。
+- `form`：用 `encodeFormBody()` 渲染——键与值都百分号编码，空格编成 `+`（与 `URLSearchParams` 一致），对象/数组按 JSON 字符串落盘；只有当命令自身与调用方都没指定 content-type 时才补 `application/x-www-form-urlencoded`，显式指定的值优先。
+- 有请求体但形态无法承载（纯文本、二进制、JSON 数组）时**不做静默截断**：不生成 `bodyTemplate`，并把该命令列进 `needsReview[]`。
+**证据档位与覆盖率**：每条命令在 `endpoint` / `params` / `response` 三个维度各有档位，总 `tier` 取三者中**最弱**的一档——命令的可信度不可能高于它最弱的那一环。档位从强到弱为 `observed`（真实流量观测到）、`derived`（由 HAR / SAZ / 规格等真实产物推导）、`inferred`（从源码推断）、`unknown`。来源类型对应档位：`har` 与 `fiddler_saz` 为 `observed`，`openapi` 与 `commands` 为 `derived`，`js` 为 `inferred`。同一端点在一批里出现在多种来源时，**端点维度取其中最强的一档**——bundle 里的弱命中不构成对「归档流量确实调过该端点」的否定。
+开启 `provenance: true`（默认）时报告还带 `coverage` 段：`byTier`（四档之和恒等于 `commandCount`）、`byDimension`（不确定性落在哪一维）、显式的 `denominator`，以及 `coverageRate`——**端点维度被真实流量观测到**的命令数除以该分母，因此静态推导的站点不会因为没有响应样本就被算成 0 覆盖。`dimensionRates` 给出各维自己的比例；`batchStats`（批次自带 provenance 时出现）单列同一批次的口径，避免把批次数字当全域覆盖；`byDomain`（提供按域名分组的 provenance 时出现）让每个域名各用自己的分母。互斥结论记在 `ambiguities[]`（`host` / `baseUrl` / `sourceConflict`），不再静默丢弃。`nextHints[]` 只由计数触发，不含样本值、host 或路径；缺失的部分一律计入 `unknown`，不冒充已覆盖。`provenance: false` 完全回退到旧产物形状。
+**应用上下文路径**：bundle 里常见 `AJS.contextPath() + "/rest/webResources/1.0/resources"` 这种写法——路径是相对**部署前缀**而非主机根。未补齐时扫出的是裸 `/rest/...`，真实地址却是 `/confluence/rest/...`，整站地址空间全错，命令打到的只是 Tomcat 默认 404 页。现在同一批扫描会在合并前解析并补上前缀，并受三条硬约束（属安全边界，不是功能开关）：页面 origin 必须精确命中本次扫描的允许域名集合（跨站页面给的前缀是污染，不采信）、前缀必须过归一化（以 `/` 开头，无协议 / 查询串 / 片段 / `..` / 反斜杠 / 空白 / 引号，长度 ≤ 128，根路径归一成空串）、MCP 侧对扩展回包再校验一次而不信回包。补上与否都显式告警，绝不静默放过；普通字符串常量、注释、静态资源这类路径按噪音丢弃并单独告警，不当接口。
 **绝不落盘的内容**：Cookie、CSRF token、凭据，以及任何形似真凭据的值（JWT / Bearer / Basic / `Authorization` / token 类 query）一律不进缓存、报告与日志。而**刻意落盘**的是：非凭据请求头的**值**与业务样本值（标量，长度上限 200）——沉淀命令集若不能在日后免重新抓包地调用，就失去意义。响应体采样默认关闭，仅在分析期间对前 20 条匹配的 XHR/fetch + JSON/text + 2xx 响应采样（单条 ≤64KB），且只驻留内存用于推导字段名与类型。`scan_site` 读取的脚本 / 规格 / HAR **原文同样只在内存流转**，产物只含路径结构、HTTP method 与字段名，独立配额（40 源 / 单源 2MB / 总计 16MB / 8s 超时）不占用也不修改上述抓包采样配额。登录态补采的 bundle 原文只在「扩展 → 消息 → 编排层局部变量」中流转，回包后即丢弃，独立配额（10 源 / 单源 2MB / 总计 8MB / 8s 超时）；`options` 白名单不含 `headers` / `cookies` / `method` / `body`，扩展侧也不提供任何请求构造入口。
+
+## 完整报文采集与整页表单快照
+
+站点探测（招聘站字典、内部控制台、表单重的后台）要的是精确的请求与响应报文，不只是接口清单。默认展示面就够用，无需自己管抓包缓冲区：
+
+1. `browser_debug({action:"network_start", captureResponseBody:true, maxBodyBytes:2097152})`——响应体**默认不采**；`captureResponseBody` 只对**本次采集会话**打开采样，`maxBodyBytes` 限制单条响应体（64KB~5MB，默认 2MB，越界自动收敛）。只采**文本类**响应体（`text/*`、JSON、XML、JavaScript、`x-www-form-urlencoded`、GraphQL），二进制与 base64 编码的会被跳过；超过 `maxBodyBytes` 的按上限截断，并带 `responseBodyTruncated:true` 与原始 `responseBodyBytes`。这个开关与 `api_discover` 的同名参数**互不影响**，开一个不会连带开另一个。
+2. 手动或通过 `browser_act` 操作页面——切标签页、展开下拉、提交表单。
+3. `browser_read({action:"form_schema"})`——按容器分组输出 `sections[]`，覆盖页面全部 `input` / `select` / `textarea`；每个控件带 `tag`、`type`、`id`、`name`、`selector`、`label`、`required`、`visible`、`disabled`、`placeholder`，以及**当前 `value`**；`<select>` 另有 `optionsCount`、`optionsTruncated`，`includeOptions` 打开时还带 `{value, text, selected}` 选项列表。`includeHidden`（默认 `true`）决定是否扫描折叠面板，`rootSelector` 限定扫描根容器，`maxControls`（默认 500）/ `maxOptionsPerSelect`（默认 300）限制规模，顶层 `matchedControls` / `returnedControls` / `truncated` 说明被裁掉了多少。因为带当前值，输出应按页面数据处理，不要当成可随意转发的文本。
+4. `browser_debug({action:"network_resources", includeBodies:true, domain:"example.com", includeSubdomains:true})`——返回完整请求/响应体（结构化 JSON）。只有 `includeBodies:true` 才带报文，否则 `responseBody` / `responseBodyBytes` / `responseBodyTruncated` 会被整体删除（纯文本视图仍会显示 `postData`）。单条大报文用 `requestId` 精确取，多子域站点用 `domain` + `includeSubdomains`（按 `.domain` 后缀匹配），也可沿用 `urlContains` / `mimeType` / `type` / `minStatus`；`limit` 默认 100、上限 500，按时间倒序取最新的。
+5. 结束后 `browser_debug({action:"network_stop"})`。
+
+凭据头（`Cookie` / `Set-Cookie` / `Authorization` / `Proxy-Authorization`）**恒被**替换为 `[REDACTED]`，没有开关可放开。`redactSecrets`（默认 `true`）只作用于**报文正文**，且只覆盖脱敏器能识别结构的两种形态：JSON 正文（按 content-type 判定，无 content-type 时看首字符是否为 `{` / `[`）与 `application/x-www-form-urlencoded` 正文。在这两种里，命中敏感字段名及其值的（如 `password`、`token`、`cookie`、`id_card`、`real_name`、`user_name`、`xingming`、`idcard` 等）变为 `[REDACTED]`，键名保持可读。其它文本正文（纯文本、XML、CSV 等）**原样返回**——脱敏器没有字段结构可依据，不要假设它们已被清理。泛化的 `name` 键**刻意不脱敏**——字典报文几乎都是 `{"name":"XX大学"}` 形态，脱敏它恰好毁掉探测要采的数据。只有 JSON 或表单正文需要逐字段复现时才传 `redactSecrets:false`，无论怎么传凭据头都保持脱敏。`maxBodyChars`（默认 50000，范围 1000~500000）限制单条正文长度，`multipart/form-data` 上传只返回字段名（`name` / `isFile` / `filename` / `contentType`，绝不返回二进制负载），脱敏在 MCP 侧完成。
 
 ## AI 搜索摘要（`ai_search`）
 
@@ -173,7 +221,7 @@ POST https://chat-ws.baidu.com/baikan/conversation?inputMethod=chat_search&llmse
 
 ## WebMCP 双通道
 
-WebPilot 支持 WebMCP 标准协议（`document.modelContext`），构成双通道架构：
+WebPilot 支持 WebMCP 标准协议（`document.modelContext`，polyfill 挂在 `navigator.modelContext` 时也能识别），构成双通道架构：
 
 1. **原生通道（优先）：** 当页面通过 WebMCP 注册了工具，直接通过 `execute_webmcp_tool` 调用。它执行页面自身的 JavaScript——无需 DOM 解析、截图或点击坐标。
 2. **浏览器自动化（降级）：** 无 WebMCP 工具时，使用传统的 `get_page_info` → `click`/`type` 工作流。
@@ -188,7 +236,7 @@ WebPilot 支持 WebMCP 标准协议（`document.modelContext`），构成双通�
 
 - 主页面调用 `get_page_text` 只返回外壳（几十个字符），因为正文在跨域 iframe 内；
 - `iframe_action` 报 `No same-origin iframe found`——浏览器禁止跨域 DOM 访问；
-- `evaluate` / `execute_js` 被页面 CSP 拦截（不允许 `unsafe-eval`）。
+- 页面注入式 eval 可能被 CSP 拦截，但 `browser_debug({action:"evaluate", expression:"..."})` 在注入式 eval 失败时可用 CDP 完成。JavaScript 能修改页面状态，绝不可用来绕过授权或本地安全控制。
 
 这些已**自动处理，无需手动绕过**：
 
@@ -217,7 +265,7 @@ WebPilot 支持 WebMCP 标准协议（`document.modelContext`），构成双通�
 
 ## Agent 任务循环
 
-多步任务请用任务工具，而非发出一长串原始动作。任务以 `start_task` 开始，随后循环 `observe_task` → 一次 `run_task_step` → `verify_task_step`。服务端记录 URL/DOM 指纹，在连续三次相同动作/页面对或五步无变化时自动暂停，并把脱敏的 JSONL 证据写入 `.webpilot-task-logs/`（可用 `WEBPILOT_TASK_LOG_DIR` 覆盖）。任务响应返回紧凑页面视图（url/title/指纹 + 索引化元素行，格式同 `get_page_info`）；富元素字段保留在服务端用于指纹与选择器缓存。
+常规多步任务走 `browser_read` → `browser_act` → 等待/重读并验证。仅当高级任务工具已展示、且调用环境开启 `enable_task_mode` 时，才使用下面这套可选任务循环：任务以 `start_task` 开始，随后循环 `observe_task` → 一次 `run_task_step` → `verify_task_step`。服务端记录 URL/DOM 指纹，在连续三次相同动作/页面对或五步无变化时自动暂停，并把脱敏的 JSONL 证据写入 `.webpilot-task-logs/`（可用 `WEBPILOT_TASK_LOG_DIR` 覆盖）。任务响应返回紧凑页面视图（url/title/指纹 + 索引化元素行，格式同 `get_page_info`）；富元素字段保留在服务端用于指纹与选择器缓存。
 
 当动作落到登录页（登录型 URL 或出现密码框）时，任务会暂停而非盲目重试：在浏览器手动登录后调用 `resume_task` 继续。凭据从不存储——设计依赖真实浏览器自身会话加人工接管。
 
@@ -291,14 +339,15 @@ Agent 可调用 `set_task_plan`，步骤形如：
 
 ## 开发
 
-- `npm test`（在 `mcp-server/` 下）构建并运行 `test/` 中的 node:test 套件。测试覆盖编译后的 `dist/` 产物：选择器缓存、定义加载、适配器白名单校验、预设工作流安全闸门。
+- `npm test`（在 `mcp-server/` 下）构建并运行 `test/` 中的 node:test 套件（截至编写时 480 条用例）。测试覆盖编译后的 `dist/` 产物：选择器缓存、定义加载、适配器白名单校验、预设工作流安全闸门、公开工具面与各 action 参数分支、schema 合规性、网络采集的脱敏/截断与表单快照，以及 API 命令集流水线（生成、host 归属、证据档位、覆盖率、复合步骤、表单请求体、SAZ 传输、安全边界）。
+- `node scripts/verify-tool-docs.mjs` 是只读的文档一致性闸门：它从源码重建工具面，断言 `README.md`、`mcp-server/README.md` 与 browser Skill 里的七个入口行及每个 action 清单与代码完全一致、高级工具名已文档化、维护类工具没有漏进入口表、行尾未混用。动了工具名、action 或参数表之后请跑一次。
 - `npm run doctor` 检查安装状态：Node 版本、构建产物、定义加载（列出被跳过的条目）、bridge 端口状态与 `WEBPILOT_*` 环境变量。失败时非零退出，可用于 CI 或安装脚本的关卡。
-- 包已具备发布条件（`bin`、`files`、`engines`、`prepublishOnly`）；`npm pack --dry-run` 显示精确打包内容。实际发布为人工决策。
+- 包已具备发布条件（`bin`、`files`、`engines`、`prepublishOnly`）；`npm pack --dry-run` 显示精确打包内容。`prepublishOnly` 会先把仓库根目录的 `INSTALL.md`、`DISCLOSURE`、browser Skill 与 `browser-extension/` 拷进 `mcp-server/` 再构建，因为 `files` 字段无法引用 `../`。实际发布为人工决策。
 - 贡献路径、定义文件的安全约束与提交信息格式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 备注
 
 - 扩展源码已改为在每个响应中附带请求 ID。若它已在 Chrome 中加载，连接前先在 `chrome://extensions/` 中点击其卡片上的 Reload。
 - 更新 `page-tools.js` 后请重新加载扩展；它提供页面侧的定位符、等待与诊断辅助。
-- `execute_js` 被刻意禁用。扩展使用固定的一组隔离世界页面工具，因此页面 CSP 与任意代码执行不影响控制探索。
+- `execute_js` 并未禁用：它是与 `browser_debug({action:"evaluate"})` 同一条执行路径的兼容别名。新调用请用 `evaluate`；两者都受扩展本地安全控制（域名白名单、只读模式、紧急停止）约束。
 - `daemon/` 目录仅作为旧源码保留，本版本不应启动它。
